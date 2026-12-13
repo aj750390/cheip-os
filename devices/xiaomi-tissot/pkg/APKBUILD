@@ -1,0 +1,21 @@
+# Maintainer: aj750390 <aj750390@users.noreply.github.com>
+pkgname=cheip-device-xiaomi-tissot
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="Cheip OS on the Xiaomi Mi A1 (tissot / qcom-msm8953): GPU quirks, ALSA UCM, backlight"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell postmarketos-ui-cheip alsa-ucm-conf alsa-utils"
+install="$pkgname.post-install $pkgname.post-upgrade"
+source="shell.env 50-tissot.conf tissot-audio.start 91-cheip-tissot.rules"
+options="!check"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm644 "$srcdir"/50-tissot.conf "$pkgdir"/etc/alsa/conf.d/50-tissot.conf
+	install -Dm755 "$srcdir"/tissot-audio.start "$pkgdir"/etc/local.d/tissot-audio.start
+	install -Dm644 "$srcdir"/91-cheip-tissot.rules "$pkgdir"/usr/lib/udev/rules.d/91-cheip-tissot.rules
+}
+
+sha512sums="SKIP"

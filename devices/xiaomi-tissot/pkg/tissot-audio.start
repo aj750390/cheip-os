@@ -1,0 +1,18 @@
+#!/bin/sh
+# Xiaomi Mi A1 (tissot): enable ALSA UCM2 HiFi verb, Speaker, and Mic1 at boot.
+for i in 1 2 3 4 5 6 7 8 9 10; do
+	[ -s /proc/asound/cards ] && grep -q ' 0 \[' /proc/asound/cards && break
+	sleep 2
+done
+
+card=$(sed -n 's/^ *0 \[\([^] ]*\) *\].*/\1/p' /proc/asound/cards 2>/dev/null | head -n 1)
+if [ -z "$card" ]; then
+	card="xiaomi-tissot"
+fi
+
+{
+	alsaucm -c "$card" set _verb HiFi set _enadev Speaker set _enadev Mic1 2>&1 \
+		|| alsaucm -c "xiaomi-tissot" set _verb HiFi set _enadev Speaker set _enadev Mic1 2>&1 \
+		|| alsaucm -c "hw:0" set _verb HiFi set _enadev Speaker set _enadev Mic1 2>&1
+} > /var/log/cheip-tissot-audio.txt 2>&1
+exit 0

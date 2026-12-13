@@ -1,0 +1,15 @@
+#!/bin/sh
+# cheip-firmware is Lumia msm8226/msm8926 only; keep it out of the default runlevel.
+rc-update del cheip-firmware default >/dev/null 2>&1 || true
+# Ensure local.d scripts (tissot-audio.start) run at boot.
+rc-update add local default >/dev/null 2>&1 || true
+# Set Cheip boot theme at install time and skip Lumia cheip-bootfix extra reboot.
+C=/etc/plymouth/plymouthd.conf
+if ! grep -q "^Theme=cheip" "$C" 2>/dev/null; then
+	mkdir -p /etc/plymouth
+	printf '# Cheip OS boot logo (cheip-device-xiaomi-tissot)\n[Daemon]\nTheme=cheip\n' > "$C"
+fi
+mkdir -p /var/lib/cheip
+touch /var/lib/cheip/bootfix-rebooted
+sed -i "s/^tty1::/#tty1::/" /etc/inittab 2>/dev/null || true
+exit 0
