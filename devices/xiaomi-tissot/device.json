@@ -1,0 +1,31 @@
+{
+  "name": "Xiaomi Mi A1",
+  "codename": "xiaomi-tissot",
+  "arch": "aarch64",
+  "pmos_device": "qcom-msm8953",
+  "status": "port",
+  "maintainer": "aj750390",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "battery",
+    "charging",
+    "wifi",
+    "bluetooth",
+    "audio",
+    "sms",
+    "gps",
+    "sensors",
+    "camera",
+    "sdcard"
+  ],
+  "missing": [
+    "calls",
+    "mobile-data",
+    "suspend"
+  ],
+  "install": "fastboot",
+  "notes": "MSM8953 (Snapdragon 625), 4 GB RAM, 32/64 GB eMMC, Adreno 506, 1080x1920 IPS LCD, A/B slots, microSD. Uses the upstream postmarketOS/Nura generic qcom-msm8953 port (linux-postmarketos-qcom-msm8953) and lk2nd-msm8953 flashed to boot_a/boot_b, with the rootfs flashed to userdata. Hardware status mirrors Nura's Community qcom-msm8953 listing (calls and mobile data partial; Cheip OS shell integration pending on-device verification)."
+}

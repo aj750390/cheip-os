@@ -1,0 +1,74 @@
+{
+  "_": "Install steps for the Xiaomi Mi A1 (tissot). lk2nd-msm8953 goes to boot_a and boot_b, Cheip OS rootfs to userdata. Android is replaced.",
+  "methods": {
+    "fastboot": {
+      "name": {
+        "en": "Install to the internal memory (fastboot)"
+      },
+      "summary": {
+        "en": "Replaces Android. lk2nd-msm8953 goes to boot_a and boot_b, and Cheip OS goes to the userdata partition."
+      },
+      "requirements": {
+        "en": [
+          "Xiaomi Mi A1 (tissot). Not the Mi 5X (tiffany) or Mi A2 Lite (daisy)",
+          "Unlocked bootloader (fastboot oem unlock)",
+          "A USB data cable and fastboot on the computer",
+          "Battery charged to at least 50%",
+          "A backup: everything on the phone is erased"
+        ]
+      },
+      "steps": [
+        {
+          "title": {
+            "en": "Start fastboot"
+          },
+          "body": {
+            "en": "With the phone off, hold Volume Down + Power until the FASTBOOT screen appears. Connect the USB cable."
+          }
+        },
+        {
+          "title": {
+            "en": "Flash lk2nd to both boot slots"
+          },
+          "body": {
+            "en": "Run `fastboot flash boot_a xiaomi-tissot-lk2nd.img` and `fastboot flash boot_b xiaomi-tissot-lk2nd.img`."
+          }
+        },
+        {
+          "title": {
+            "en": "Flash Cheip OS to userdata"
+          },
+          "body": {
+            "en": "Decompress `xiaomi-tissot.img.xz` and run `fastboot flash userdata xiaomi-tissot.img`. Do not write to modem, persist, or bootloader partitions."
+          }
+        },
+        {
+          "title": {
+            "en": "Activate slot A and reboot"
+          },
+          "body": {
+            "en": "Run `fastboot set_active a` and then `fastboot reboot`."
+          }
+        }
+      ],
+      "flash": [
+        {
+          "partition": "boot_a",
+          "file": "xiaomi-tissot-lk2nd.img"
+        },
+        {
+          "partition": "boot_b",
+          "file": "xiaomi-tissot-lk2nd.img"
+        },
+        {
+          "partition": "userdata",
+          "file": "xiaomi-tissot.img"
+        }
+      ],
+      "revert": {
+        "en": "Boot into fastboot (Volume Down + Power) and flash the official Xiaomi Mi A1 (tissot) fastboot ROM."
+      },
+      "active": "a"
+    }
+  }
+}
