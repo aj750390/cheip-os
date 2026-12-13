@@ -1,0 +1,36 @@
+#!/bin/sh
+# Post-install / post-upgrade setup for Xiaomi Mi A1 (tissot).
+# Ensures OpenRC services are enabled even when cheip-shell/postmarketos-ui-cheip
+# were unpacked before openrc created /sbin/rc-update and /etc/runlevels/default.
+for svc in \
+	dbus \
+	networkmanager \
+	modemmanager \
+	bluetooth \
+	bluealsa \
+	rmtfs \
+	tqftpserv \
+	msm-modem-uim-selection \
+	cheip-shell \
+	cheip-bootcheck \
+	cheip-usb \
+	local
+do
+	[ -x "/etc/init.d/$svc" ] && rc-update add "$svc" default >/dev/null 2>&1 || true
+done
+
+# cheip-firmware is Lumia msm8226/msm8926 only; keep it out of the default runlevel.
+rc-update del cheip-firmware default >/dev/null 2>&1 || true
+# cheip-usb manages the USB NCM gadget and udhcpd on 172.16.42.1.
+rc-update del unudhcpd.usb0 boot >/dev/null 2>&1 || true
+
+# Set Cheip boot theme at install time and skip Lumia cheip-bootfix extra reboot.
+C=/etc/plymouth/plymouthd.conf
+if ! grep -q "^Theme=cheip" "$C" 2>/dev/null; then
+	mkdir -p /etc/plymouth
+	printf '# Cheip OS boot logo (cheip-device-xiaomi-tissot)\n[Daemon]\nTheme=cheip\n' > "$C"
+fi
+mkdir -p /var/lib/cheip
+touch /var/lib/cheip/bootfix-rebooted
+sed -i "s/^tty[1-6]::/#&/" /etc/inittab 2>/dev/null || true
+exit 0
