@@ -14,7 +14,7 @@ This port builds directly on postmarketOS / Nura's **Community** generic `qcom-m
   - `shell.env`: sets `FD_MESA_DEBUG=inorder` (avoids freedreno Adreno 5xx glyph corruption), `GSK_RENDERER=cairo` (matches `soc-qcom-msm8953` Adreno 506 quirk for GTK4/WebKit), `SLINT_SCALE_FACTOR=3` (`1080x1920` at 3x = 360 logical points wide), and DRM/KMS backend fallback (`linuxkms-femtovg` / `linuxkms-skia-opengl` / `linuxkms-software`).
   - `50-tissot.conf` + `tissot-audio.start`: sets ALSA default playback to `plughw:0,2` (speaker, `QUIN_MI2S_RX`) and capture to `plughw:0,1` (mic, `TERT_MI2S_TX`), and enables the `HiFi` UCM verb (`Speaker` + `Mic1`). Bluetooth overrides `/etc/asound.conf` dynamically when connected.
   - `91-cheip-tissot.rules`: ensures the `video` group can write `brightness` and `bl_power`.
-  - `cheip-device-xiaomi-tissot.post-install`: disables Lumia-specific `cheip-firmware`, sets `Theme=cheip` for Plymouth, enables `local` for `tissot-audio.start`, and skips the Lumia `cheip-bootfix` reboot.
+  - `cheip-device-xiaomi-tissot.post-install` + `tissot-setup`: enables Cheip OS and networking/Bluetooth/modem OpenRC services (`dbus`, `networkmanager`, `modemmanager`, `bluetooth`, `bluealsa`, `rmtfs`, `tqftpserv`, `msm-modem-uim-selection`, `cheip-shell`, `cheip-bootcheck`, `cheip-usb`, `local`) after `openrc` is installed, disables Lumia `cheip-firmware`, removes `unudhcpd.usb0`, sets `Theme=cheip` for Plymouth, and skips the Lumia `cheip-bootfix` reboot.
 
 ## Building
 
