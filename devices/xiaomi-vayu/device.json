@@ -1,0 +1,29 @@
+{
+  "name": "Xiaomi POCO X3 Pro",
+  "codename": "xiaomi-vayu",
+  "arch": "aarch64",
+  "pmos_device": "xiaomi-vayu",
+  "soc": "Snapdragon 860 (SM8150-AC)",
+  "status": "port",
+  "maintainer": "aj750390",
+  "works": [
+    "display",
+    "touch",
+    "gpu",
+    "usb",
+    "battery",
+    "charging",
+    "wifi",
+    "bluetooth"
+  ],
+  "missing": [
+    "camera",
+    "modem",
+    "calls",
+    "sms",
+    "mobile-data",
+    "suspend"
+  ],
+  "install": "fastboot",
+  "notes": "SM8150-AC (Snapdragon 860), 8 GB LPDDR4X, Samsung UFS 3.1, Adreno 640, 1080x2400 IPS (Tianma 36_02_0a or Huaxing 42_02_0b panel), Novatek nvt-ts-spi touch, WCN3990 Wi-Fi/BT, TAS256x audio. Built on upstream postmarketOS testing/device-xiaomi-vayu with linux-postmarketos-qcom-sm8150. Default panel variant in CI workflow is tianma (dsi_j20s_36_02_0a_video_display); audio is partial and Cheip OS shell integration is awaiting on-device verification."
+}

@@ -1,0 +1,25 @@
+{
+  "methods": {
+    "fastboot": {
+      "label": "Fastboot (USB)",
+      "steps": [
+        {
+          "title": "Back up and confirm your panel",
+          "body": "Back up all personal data plus boot, dtbo, persist, and EFS in recovery. Confirm your display panel (dsi_j20s_36_02_0a_video_display = tianma, dsi_j20s_42_02_0b_video_display = huaxing) and use the matching build artifact."
+        },
+        {
+          "title": "Enter fastboot mode",
+          "body": "Power off the POCO X3 Pro, then hold Volume Down + Power until FASTBOOT appears. Connect it directly to a PC USB port and verify with: fastboot devices"
+        },
+        {
+          "title": "Flash boot and rootfs",
+          "body": "Decompress the rootfs archive (unxz / 7-Zip) so you have xiaomi-vayu-tianma.img, then flash both images: fastboot flash boot xiaomi-vayu-tianma-boot.img && fastboot flash userdata xiaomi-vayu-tianma.img && fastboot reboot"
+        },
+        {
+          "title": "First boot and SSH check",
+          "body": "Wait 1-2 minutes for Cheip OS to start. If the screen stays dark, connect USB and check ssh cheip@172.16.42.1 (default password 147147) or hold Volume Down during boot for the postmarketOS debug shell."
+        }
+      ]
+    }
+  }
+}
