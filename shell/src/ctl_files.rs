@@ -39,6 +39,8 @@ pub struct FilesState {
     /// Copy or move waiting for "Paste here"
     pub clip: Vec<PathBuf>,
     pub cut: bool,
+    /// The .vcf open in the viewer, for Add to contacts
+    pub vcf: Option<PathBuf>,
 }
 
 fn kind_id(k: &Kind) -> i32 {
@@ -423,6 +425,9 @@ fn ensure_player(ui: &AppWindow, st: &mut State) -> bool {
             let Some(ui) = weak.and_then(|w| w.upgrade()) else { return };
             let f = ui.global::<Files>();
             if f.get_viewer() == "video" {
+                // a film is not a still screen: Dynamic keeps the full rate (#449)
+                #[cfg(feature = "device")]
+                i_slint_backend_linuxkms::hold_full_rate(250);
                 f.set_viewer_image(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&data, w, h)));
             }
         });
@@ -470,6 +475,22 @@ fn play_track(ui: &AppWindow, st: &mut State) {
     f.set_progress(0.0);
 }
 
+/// The video in the viewer is left: with its close button, or with Home, Back
+/// and the recent apps. A paused player keeps the sound card, and where only
+/// one program can use it nothing else could play any more (#236). Music goes on
+pub fn leave_video(ui: &AppWindow, st: &mut State) {
+    let f = ui.global::<Files>();
+    if f.get_viewer() != "video" {
+        return;
+    }
+    if let Some(p) = st.fx.player.as_mut() {
+        p.stop();
+    }
+    f.set_playing(false);
+    f.set_viewer("".into());
+    f.set_viewer_image(Image::default());
+}
+
 fn stop_player(ui: &AppWindow, st: &mut State) {
     if let Some(p) = st.fx.player.as_mut() {
         p.stop();
@@ -478,6 +499,39 @@ fn stop_player(ui: &AppWindow, st: &mut State) {
     f.set_playing(false);
     f.set_audio_active(false);
     f.set_audio_full(false);
+}
+
+/// Stop the Files player and release the video viewer before handing the
+/// sound card to an Android app: a paused GStreamer player keeps the PCM open
+pub fn stop_audio(ui: &AppWindow, st: &mut State) {
+    stop_player(ui, st);
+    if ui.global::<Files>().get_viewer() == "video" {
+        leave_video(ui, st);
+    }
+}
+
+/// Open and start playback of a specific video file in the Files viewer
+pub fn open_video(ui: &AppWindow, st: &mut State, path: &Path) {
+    if !ensure_player(ui, st) {
+        return;
+    }
+    let f = ui.global::<Files>();
+    f.set_audio_active(false);
+    f.set_audio_full(false);
+    st.fx.video = true;
+    if let Some(p) = st.fx.player.as_mut() {
+        let _ = p.load(path);
+    }
+    #[cfg(target_arch = "wasm32")]
+    let thumb = crate::vfs::find(path).and_then(|v| v.data).and_then(crate::vfs::decode);
+    #[cfg(not(target_arch = "wasm32"))]
+    let thumb = thumb_image(&mut st.fx, path);
+    f.set_viewer_image(thumb.unwrap_or_default());
+    let title = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    f.set_viewer_title(title.into());
+    f.set_viewer_pos("".into());
+    f.set_playing(true);
+    f.set_viewer("video".into());
 }
 
 pub fn wire(ui: &AppWindow, st: &Shared) {
@@ -499,6 +553,11 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
     f.on_open(with!(ui, st, |ui, s, i| {
         let Some(e) = s.fx.list.get(i as usize).cloned() else { return };
         let f = ui.global::<Files>();
+        // a calendar file: the Calendar opens and asks to add its events
+        if e.kind != Kind::Dir && crate::ctl_cal::is_ics(&e.name) {
+            crate::ctl_cal::open_path(e.path.clone());
+            return;
+        }
         match e.kind {
             Kind::Dir => {
                 if files::allowed(&e.path) {
@@ -513,28 +572,7 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 s.fx.viewer_idx = s.fx.viewer_list.iter().position(|x| x.path == e.path).unwrap_or(0);
                 show_image(&ui, &mut s);
             }
-            Kind::Video => {
-                // Un solo lettore: il video ferma la musica
-                if !ensure_player(&ui, &mut s) {
-                    return;
-                }
-                f.set_audio_active(false);
-                f.set_audio_full(false);
-                s.fx.video = true;
-                if let Some(p) = s.fx.player.as_mut() {
-                    let _ = p.load(&e.path);
-                }
-                // Primo fotogramma subito, poi arrivano quelli del lettore
-                #[cfg(target_arch = "wasm32")]
-                let thumb = crate::vfs::find(&e.path).and_then(|v| v.data).and_then(crate::vfs::decode);
-                #[cfg(not(target_arch = "wasm32"))]
-                let thumb = thumb_image(&mut s.fx, &e.path);
-                f.set_viewer_image(thumb.unwrap_or_default());
-                f.set_viewer_title(e.name.into());
-                f.set_viewer_pos("".into());
-                f.set_playing(true);
-                f.set_viewer("video".into());
-            }
+            Kind::Video => open_video(&ui, &mut s, &e.path),
             Kind::Audio => {
                 // the shared player (Music's): lock screen and shade controls,
                 // stops when the player is closed; Music opens on the song
@@ -560,6 +598,26 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
                 f.set_viewer_image(Image::default());
                 f.set_viewer("pdf".into());
                 show_pdf_page(&ui, &mut s);
+            }
+            Kind::Text if e.name.to_lowercase().ends_with(".vcf") => {
+                // contacts: the names and numbers, read off the interface
+                // thread, and Add to contacts
+                f.set_viewer_title(e.name.into());
+                f.set_viewer_pos("".into());
+                f.set_viewer_text("".into());
+                f.set_viewer_vcf(true);
+                f.set_viewer("text".into());
+                s.fx.vcf = Some(e.path.clone());
+                let (w, path) = (ui.as_weak(), e.path.clone());
+                crate::bg(move || {
+                    let list = std::fs::read(&path).map(|b| crate::vcard::parse(&crate::ctl_comm::vcf_text(b))).unwrap_or_default();
+                    let text = crate::ctl_comm::vcf_summary(&list);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            ui.global::<Files>().set_viewer_text(text.into());
+                        }
+                    });
+                });
             }
             Kind::Doc | Kind::Text => {
                 let text = if e.kind == Kind::Doc { media::office_text(&e.path).unwrap_or_default() } else { files::preview_text(&e.path) };
@@ -605,17 +663,19 @@ pub fn wire(ui: &AppWindow, st: &Shared) {
         }
     }));
     f.on_close_viewer(with!(ui, st, |ui, s| {
+        leave_video(&ui, &mut s);
         let f = ui.global::<Files>();
-        if f.get_viewer() == "video" {
-            if let Some(p) = s.fx.player.as_mut() {
-                p.stop();
-            }
-            f.set_playing(false);
-        }
         f.set_viewer("".into());
         f.set_viewer_image(Image::default());
         f.set_viewer_text("".into());
+        f.set_viewer_vcf(false);
         s.fx.pdf = None;
+        s.fx.vcf = None;
+    }));
+    f.on_add_contacts(with!(ui, st, |_ui, s| {
+        if let Some(path) = s.fx.vcf.clone() {
+            crate::ctl_comm::import_vcf(path);
+        }
     }));
     f.on_play_pause(with!(ui, st, |ui, s| {
         if let Some(p) = s.fx.player.as_mut() {
@@ -792,8 +852,10 @@ pub fn timer(ui: &AppWindow, st: &Shared) -> slint::Timer {
             match p.poll() {
                 Event::Eos => {
                     if s.fx.video {
+                        // stopped, not paused: the sound card is free again, and
+                        // play starts the video from the beginning
                         if let Some(p) = s.fx.player.as_mut() {
-                            p.set_playing(false);
+                            p.stop();
                         }
                         f.set_playing(false);
                     } else if s.fx.qidx + 1 < s.fx.queue.len() {
@@ -825,10 +887,15 @@ fn show_apk(ui: &AppWindow, st: &mut State, path: &Path) {
             f.set_apk_version(format!("Version {}{}", info.version_name, if info.version_code > 0 { format!(" ({})", info.version_code) } else { String::new() }).into());
             let abis = if info.abis.is_empty() { "No native code".to_string() } else { info.abis.join(", ") };
             f.set_apk_details(format!("{} · Needs {} · {}", files::human_size(info.size), crate::apk::android_name(info.min_sdk), abis).into());
-            let ok = info.runs_here();
+            let bridge = crate::bridge::on();
+            let ok = if bridge { crate::bridge::runs_here(&info.abis) } else { info.runs_here() };
             f.set_apk_compat(ok);
             f.set_apk_note(
-                if !ok {
+                if !ok && bridge {
+                    "This app has no code for this phone's processor.".into()
+                } else if ok && bridge {
+                    "It will be installed with Cheip Bridge (experimental): it may not start.".into()
+                } else if !ok {
                     if cfg!(target_arch = "aarch64") {
                         crate::system::dev_str("This app is not made for ARM processors, so it will not start on this phone.")
                     } else {
@@ -842,7 +909,7 @@ fn show_apk(ui: &AppWindow, st: &mut State, path: &Path) {
                 .into(),
             );
             // already among the Android apps: this file updates it
-            let have = crate::controller::catalog().iter().any(|(id, _, android, _)| *android && id == &info.package);
+            let have = if bridge { crate::bridge::installed(&info.package) } else { crate::controller::catalog().iter().any(|(id, _, android, _)| *android && id == &info.package) };
             f.set_apk_installed(have);
             f.set_apk_state("ready".into());
             f.set_apk_msg(if have { "Already installed: this updates it and keeps its data".into() } else { "".into() });
@@ -894,13 +961,14 @@ pub fn wire_apk(ui: &AppWindow, st: &Shared) {
             std::mem::forget(t);
             return;
         }
-        if !crate::system::android_booted() {
+        let bridge = crate::bridge::on();
+        if !bridge && !crate::system::android_booted() {
             f.set_apk_msg("Starting Android, then installing. This can take a few minutes".into());
         }
         let label = info.label.clone();
         let update = f.get_apk_installed();
         std::thread::spawn(move || {
-            let res = crate::system::install_apk(&path);
+            let res = if bridge { crate::bridge::install(&path) } else { crate::system::install_apk(&path) };
             let _ = slint::invoke_from_event_loop(move || match res {
                 Ok(()) if update => apk_result(true, format!("{label} is updated.")),
                 Ok(()) => apk_result(true, format!("{label} is installed. You'll find it on the home screen.")),
@@ -912,6 +980,7 @@ pub fn wire_apk(ui: &AppWindow, st: &Shared) {
         let Some((_, info)) = s.fx.apk.clone() else { return };
         drop(s);
         let w = ui.window().size().to_logical(ui.window().scale_factor());
-        ui.global::<Shell>().invoke_open_app(info.package.into(), w.width / 2.0 - 28.0, w.height / 2.0, 56.0);
+        let id = if crate::bridge::installed(&info.package) && crate::bridge::on() { crate::bridge::shell_id(&info.package) } else { info.package };
+        ui.global::<Shell>().invoke_open_app(id.into(), w.width / 2.0 - 28.0, w.height / 2.0, 56.0);
     }));
 }

@@ -40,9 +40,16 @@ struct Ctx {
 impl Ctx {
     fn advance(&self, ms: u64) {
         let steps = (ms / 16).max(1);
-        for _ in 0..steps {
+        for n in 0..steps {
             self.clock.set(self.clock.get() + Duration::from_millis(ms / steps));
             slint::platform::update_timers_and_animations();
+            // a page that has just been asked for is made when it is drawn,
+            // as on the phone: without this it only existed at the picture
+            if n < 2 {
+                self.window.request_redraw();
+                let mut buf = vec![PremultipliedRgbaColor::default(); (w_px() * h_px()) as usize];
+                self.window.draw_if_needed(|r| { r.render(&mut buf, w_px() as usize); });
+            }
         }
     }
 
@@ -124,6 +131,203 @@ fn demo_home(home: &std::path::Path) {
     std::fs::write(home.join("Documents/groceries.txt"), "Milk\nBread\nCat food\n").unwrap();
     std::fs::write(home.join("Downloads/firmware.zip"), vec![0u8; 3_400_000]).unwrap();
     std::fs::write(home.join("Downloads/Speed Launcher.apk"), cheip_shell::apk::demo_apk("org.cheipstudio.speedlauncher", "2.4.0", 24, 26)).unwrap();
+}
+
+/// Settings > Accounts: an account's page, the question before it goes, and
+/// the sheet that adds one, typed in as a user would
+fn account_shots(ctx: &mut Ctx, ui: &AppWindow) {
+    let window = ctx.window.clone();
+    let write = |t: &str| {
+        for c in t.chars() {
+            let text: slint::SharedString = c.into();
+            window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+            window.dispatch_event(WindowEvent::KeyReleased { text });
+        }
+    };
+    let set = ui.global::<Settings>();
+    let mut snap = |name: &str, ms: u64| {
+        ctx.advance(ms);
+        ctx.shot(name);
+    };
+    set.invoke_row_clicked("nav:account:a2".into());
+    snap("settings-account-failed", 500);
+    set.invoke_back();
+    set.invoke_row_clicked("nav:account:a1".into());
+    snap("settings-account", 500);
+    set.invoke_row_clicked("act:accpass:a1".into());
+    snap("settings-account-password", 600);
+    set.set_acc_error("Wrong username or password".into());
+    snap("settings-account-password-wrong", 400);
+    set.invoke_acc_close();
+    set.invoke_row_clicked("act:accask:a1".into());
+    snap("settings-account-remove", 400);
+    set.invoke_acc_close();
+    set.invoke_back();
+    set.invoke_row_clicked("act:accadd".into());
+    snap("settings-add-account", 600);
+    // enter goes to the next field; nothing typed in the server
+    write("ada");
+    write("\n");
+    snap("settings-add-account-server", 500);
+    // the error of an answer that comes while the server is written in
+    set.set_acc_error("Wrong username or password".into());
+    snap("settings-add-account-server-error", 500);
+    write("c");
+    snap("settings-add-account-server-again", 500);
+    write("\u{8}");
+    set.set_acc_error("".into());
+    write("\n");
+    snap("settings-add-account-password", 500);
+    write("secret");
+    write("\n");
+    snap("settings-add-account-no-server", 500);
+    set.set_acc_error("".into());
+    set.set_acc_checking(true);
+    snap("settings-add-account-checking", 300);
+    set.invoke_acc_close();
+    snap("settings-accounts-again", 300);
+    set.invoke_row_clicked("act:accadd".into());
+    snap("settings-add-account-empty", 300);
+    write("ada@icloud.com\n");
+    snap("settings-add-account-icloud", 600);
+    set.set_acc_found(controller::model(vec!["Home".into(), "Work".into(), "Holidays".into()]));
+    snap("settings-account-added", 400);
+    set.invoke_acc_close();
+    ui.global::<Style>().invoke_set_theme(1);
+    snap("settings-accounts-light", 500);
+    set.invoke_row_clicked("act:accadd".into());
+    snap("settings-add-account-light", 600);
+    set.invoke_acc_close();
+    ui.global::<Style>().invoke_set_theme(0);
+    set.set_query("caldav".into());
+    set.invoke_search("caldav".into());
+    set.invoke_open_page("".into());
+    snap("settings-accounts-search", 800);
+    set.set_query("".into());
+    // an account waiting for its turn to sync
+    cheip_shell::ctl_caldav::hold("a1");
+    controller::open_settings_page(ui, "accounts");
+    set.invoke_row_clicked("nav:account:a1".into());
+    snap("settings-account-syncing", 800);
+}
+
+/// Accounts in the Calendar: their events, the event sheet with its
+/// calendars, a series read only, and the switches in Other calendars
+fn calendar_account_shots(ctx: &mut Ctx, ui: &AppWindow, st: &controller::Shared) {
+    use cheip_shell::{caldav::RemoteCal, ics::IcsEvent, store::Account};
+    let window = ctx.window.clone();
+    let tap = |ctx: &Ctx, x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button: slint::platform::PointerEventButton::Left });
+        // a list that scrolls waits to see if it is a drag
+        ctx.advance(200);
+        window.dispatch_event(WindowEvent::PointerReleased { position, button: slint::platform::PointerEventButton::Left });
+    };
+    let add = |label: &str, user: &str, cals: &[(&str, bool, &str)]| {
+        let mut s = st.borrow_mut();
+        let id = s.store.add_account(Account { kind: "caldav".into(), label: label.into(), user: user.into(), server: "https://dav.example.org/".into(), cal: true, ..Default::default() });
+        let cals: Vec<RemoteCal> = cals.iter().map(|(n, w, c)| RemoteCal { href: format!("https://dav.example.org/{id}/{n}/"), name: n.to_string(), writable: *w, color: c.to_string(), ..Default::default() }).collect();
+        let _ = s.store.set_account_cals(&id, &cals);
+        let ids: Vec<String> = s.store.data.account_cals.iter().filter(|c| c.account == id).map(|c| c.id.clone()).collect();
+        ids
+    };
+    let ev = |n: &str, date: &str, time: &str, end: &str, title: &str, place: &str, repeats: bool| {
+        (format!("https://dav.example.org/{n}{date}.ics"), IcsEvent { uid: n.into(), date: date.into(), time: time.into(), end: end.into(), title: title.into(), place: place.into(), alarm: (n == "lunch").then_some(30), repeats, ..Default::default() })
+    };
+    // no account and no link yet
+    let links = std::mem::take(&mut st.borrow_mut().store.data.cal_links);
+    ui.global::<Cal>().set_import_open(false);
+    ui.global::<Cal>().invoke_open_links();
+    ctx.advance(800);
+    ctx.shot("other-calendars-empty");
+    st.borrow_mut().store.data.cal_links = links;
+    let cals = add("Fastmail", "ada@example.org", &[("Personal", true, "#3a86ff"), ("Team", false, "#e76f51")]);
+    {
+        let mut s = st.borrow_mut();
+        let mut own = vec![ev("lunch", "2027-03-10", "12:30", "13:30", "Lunch with Grace", "Riverside Cafe", false)];
+        own.extend(["2027-03-10", "2027-03-17", "2027-03-24"].map(|d| ev("yoga", d, "08:00", "09:00", "Yoga", "", true)));
+        s.store.set_account_events(&cals[0], &own);
+        s.store.set_account_events(&cals[1], &[ev("review", "2027-03-10", "15:00", "16:00", "Quarterly review", "Room 2", false)]);
+        controller::push_calendar(ui, &s);
+    }
+    let cal = ui.global::<Cal>();
+    let sz = ui.window().size().to_logical(ui.window().scale_factor());
+    // the card number `n` of the day
+    let card = |ctx: &Ctx, n: f32| {
+        if sz.width > sz.height {
+            tap(ctx, sz.width * 0.55 + 100.0, 76.0 + 50.0 + 36.0 + n * 80.0);
+        } else {
+            let rows = ui.global::<Cal>().get_cells().iter().map(|c| c.row).max().unwrap_or(4) + 1;
+            tap(ctx, 180.0, 124.0 + rows as f32 * 46.0 + 10.0 + 50.0 + 36.0 + n * 80.0);
+        }
+    };
+    cal.set_links_open(false);
+    cal.invoke_today();
+    (0..4).for_each(|_| cal.invoke_next_month());
+    cal.invoke_select(10);
+    for (theme, tail) in [(0, ""), (1, "-light")] {
+        ui.global::<Style>().invoke_set_theme(theme);
+        let snap = |ctx: &mut Ctx, name: &str| {
+            ctx.advance(800);
+            ctx.shot(&format!("{name}{tail}"));
+        };
+        snap(ctx, "calendar-account");
+        card(ctx, 1.0);
+        snap(ctx, "calendar-editor");
+        cal.set_choosing(true);
+        snap(ctx, "calendar-editor-picker");
+        cal.set_choosing(false);
+        ctx.advance(400);
+        // the title written in: the keyboard is open
+        let sheet = 396.0 + if sz.width >= 600.0 { 0.0 } else { 68.0 };
+        tap(ctx, 120.0, sz.height - f32::min(sheet, sz.height - 40.0) + 114.0);
+        snap(ctx, "calendar-editor-keyboard");
+        cal.set_editing(-2);
+        window.dispatch_event(WindowEvent::KeyPressed { text: slint::platform::Key::Escape.into() });
+        snap(ctx, "calendar-editor-closed");
+        card(ctx, 0.0);
+        snap(ctx, "calendar-repeating-view");
+        cal.set_viewing(false);
+        cal.invoke_open_links();
+        snap(ctx, "other-calendars-accounts");
+        cal.set_links_open(false);
+    }
+    // more accounts: the same names again, long ones, no colour
+    let more = add("cloud.example.org", "ada", &[("Personal", true, ""), ("School holidays and trips of the whole family", true, "#ffd60a"), ("Birthdays", true, "#101010"), ("Work", true, "#f5f5f5"), ("Garden", true, "#2a9d8f"), ("Music", true, "#8338ec")]);
+    {
+        let mut s = st.borrow_mut();
+        s.store.set_account_events(&more[0], &[ev("call", "2027-03-10", "07:45", "08:00", "Call the dentist", "", false)]);
+        s.store.set_account_events(&more[1], &[ev("trip", "2027-03-10", "07:30", "16:00", "Museum trip", "City museum", false)]);
+        controller::push_calendar(ui, &s);
+    }
+    for (theme, tail) in [(1, "-light"), (0, "")] {
+        ui.global::<Style>().invoke_set_theme(theme);
+        let snap = |ctx: &mut Ctx, name: &str| {
+            ctx.advance(800);
+            ctx.shot(&format!("{name}{tail}"));
+        };
+        snap(ctx, "calendar-two-accounts");
+        card(ctx, 0.0);
+        snap(ctx, "calendar-editor-long-name");
+        cal.set_choosing(true);
+        snap(ctx, "calendar-picker-many");
+        cal.set_choosing(false);
+        cal.set_editing(-2);
+        cal.invoke_open_links();
+        snap(ctx, "other-calendars-many");
+        cal.set_links_open(false);
+    }
+    // two calendars off: their events go
+    cal.invoke_set_shown(cals[0].as_str().into(), false);
+    cal.invoke_set_shown(more[1].as_str().into(), false);
+    ctx.advance(800);
+    ctx.shot("calendar-hidden");
+    cal.invoke_open_links();
+    ctx.advance(800);
+    ctx.shot("other-calendars-hidden");
+    cal.invoke_open_accounts();
+    ctx.advance(1200);
+    ctx.shot("calendar-to-settings");
 }
 
 fn main() {
@@ -211,17 +415,157 @@ fn main() {
         ctx.advance(1500);
         shell.invoke_unlock();
         ctx.advance(800);
+        // CHEIP_LANG=it: the pages in another language (longer words)
+        if let Ok(l) = std::env::var("CHEIP_LANG") {
+            cheip_shell::i18n::set(&l);
+        }
+        {
+            // calendar accounts: one that works, one that does not
+            use cheip_shell::{caldav::RemoteCal, store::Account};
+            let mut s = st.borrow_mut();
+            for (label, user, server, error, cals) in [
+                ("Fastmail", "ada@fastmail.com", "https://caldav.fastmail.com/", "", &[("Personal", true), ("Team", false)][..]),
+                ("cloud.example.org", "ada", "https://cloud.example.org/", "Wrong username or password", &[("Home", true)][..]),
+            ] {
+                let last_sync = chrono::Local::now().timestamp();
+                let id = s.store.add_account(Account { kind: "caldav".into(), label: label.into(), user: user.into(), server: server.into(), error: error.into(), last_sync, cal: true, ..Default::default() });
+                let cals: Vec<RemoteCal> = cals.iter().map(|(n, w)| RemoteCal { href: format!("{server}{n}/"), name: n.to_string(), writable: *w, ..Default::default() }).collect();
+                let _ = s.store.set_account_cals(&id, &cals);
+            }
+            let cal = s.store.data.account_cals[0].id.clone();
+            s.store.queue(cheip_shell::store::Pending { cal, href: "https://caldav.fastmail.com/Personal/1.ics".into(), op: "put".into(), ..Default::default() });
+        }
+        let t0 = std::time::Instant::now();
         open("settings");
+        ctx.advance(16);
+        println!("SETTINGS opened in {:.0} ms on this PC", t0.elapsed().as_secs_f64() * 1000.0);
         ctx.advance(700);
         ctx.shot("settings");
-        for p in std::env::var("CHEIP_PAGES").unwrap_or_else(|_| "style,display,about,system".into()).split(',') {
-            if p == "about" || p == "notifications" { set.invoke_open_page(p.into()); } else { set.set_page(p.into()); }
+        // half way into a page: it slides over the list
+        set.invoke_open_page("sound".into());
+        ctx.advance(120);
+        ctx.shot("settings-sliding");
+        ctx.advance(600);
+        for p in std::env::var("CHEIP_PAGES").unwrap_or_else(|_| "network,wifi,devices,apps,apps_all,notifications,battery,storage,sound,display,nightlight,style,a11y,security,lockscreen,accounts,location,android,system,gestures,keyboard,datetime,update,reset,developer,about".into()).split(',') {
+            set.invoke_open_page(p.into());
             ctx.advance(500);
             ctx.shot(&format!("settings-{p}"));
+            if p == "accounts" {
+                account_shots(&mut ctx, &ui);
+            }
         }
         return;
     }
 
+    // CHEIP_ONLY=contacts: a contact with several numbers in the list, its
+    // sheet, its form (with a number added) and the Messages picker
+    if std::env::var("CHEIP_ONLY").map(|v| v == "contacts").unwrap_or(false) {
+        let tap = |x: f32, y: f32| {
+            let p = slint::LogicalPosition::new(x, y);
+            window.dispatch_event(WindowEvent::PointerPressed { position: p, button: slint::platform::PointerEventButton::Left });
+            window.dispatch_event(WindowEvent::PointerReleased { position: p, button: slint::platform::PointerEventButton::Left });
+        };
+        let (w, h) = (w_px() as f32 / 2.0, h_px() as f32 / 2.0);
+        let land = w > h;
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        open("phone");
+        ctx.advance(900);
+        ui.global::<Phone>().set_tab(2);
+        ctx.advance(400);
+        ctx.shot("contacts-list");
+        // Marco, the favorite: the first row, with two numbers
+        let (cx, top) = if land { (88.0, 72.0) } else { (0.0, 96.0) };
+        tap(cx + (w - cx) / 2.0, top + 80.0);
+        ctx.advance(800);
+        ctx.shot("contacts-sheet");
+        // Edit: the fourth of the sheet's actions
+        let sheet_h = (380.0f32 + 2.0 * 64.0 + 8.0).min(h - 40.0);
+        tap(12.0 + (w - 24.0) * 7.0 / 8.0, h - sheet_h + 194.0 + 24.0);
+        ctx.advance(800);
+        ctx.shot("contacts-edit");
+        ui.global::<Phone>().invoke_form_add();
+        ctx.advance(400);
+        ctx.shot("contacts-edit-added");
+        // the new row takes Luca's only number: Luca goes, and a toast says so
+        let ph = ui.global::<Phone>();
+        ph.invoke_form_set(2, "other".into(), "+39 347 556 7788".into());
+        ph.invoke_save_contact("+39 333 123 4567".into(), "Marco".into());
+        ctx.advance(600);
+        ctx.shot("contacts-moved-toast");
+        shell.invoke_close_app();
+        ctx.advance(800);
+        open("messages");
+        ctx.advance(900);
+        ui.global::<Msg>().invoke_pick_search("mar".into());
+        tap(w - 60.0, h - 60.0);
+        ctx.advance(800);
+        ctx.shot("contacts-message-pick");
+        return;
+    }
+    // CHEIP_ONLY=vcf: Contacts > menu, a .vcf imported (the toast), the
+    // same file opened in Files, and a .vcf attachment in Mail
+    if std::env::var("CHEIP_ONLY").map(|v| v == "vcf").unwrap_or(false) {
+        let tap = |x: f32, y: f32| {
+            let p = slint::LogicalPosition::new(x, y);
+            window.dispatch_event(WindowEvent::PointerPressed { position: p, button: slint::platform::PointerEventButton::Left });
+            window.dispatch_event(WindowEvent::PointerReleased { position: p, button: slint::platform::PointerEventButton::Left });
+        };
+        let (w, h) = (w_px() as f32 / 2.0, h_px() as f32 / 2.0);
+        let land = w > h;
+        let file = "BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Ni=C3=B1o;Jos=C3=A9;;;\r\nTEL;CELL:+34 600 111 222\r\nTEL;HOME:+34 91 234 5678\r\nEND:VCARD\r\n\
+                    BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Giulia Bianchi\r\nTEL;TYPE=CELL:+39 340 555 0101\r\nTEL;TYPE=WORK:+39 02 555 0102\r\nEND:VCARD\r\n\
+                    BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Zoë Laurent\r\nTEL;VALUE=uri;TYPE=cell:tel:+33 6 12 34 56 78\r\nEND:VCARD\r\n";
+        let list = cheip_shell::vcard::parse(file);
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        open("phone");
+        ctx.advance(900);
+        ui.global::<Phone>().set_tab(2);
+        ctx.advance(400);
+        // the menu button, left of the gear
+        tap(w - 108.0 + 22.0, if land { 26.0 } else { 38.0 } + 22.0);
+        ctx.advance(800);
+        ctx.shot("vcf-menu");
+        // what Import from file does once a file is picked
+        tap(w / 2.0, 40.0);
+        ctx.advance(600);
+        cheip_shell::ctl_comm::import_contacts(list.clone());
+        ctx.advance(500);
+        ctx.shot("vcf-imported");
+        // the toast goes before the next screen
+        ctx.advance(3200);
+        shell.invoke_close_app();
+        ctx.advance(800);
+        open("files");
+        ctx.advance(900);
+        let f = ui.global::<Files>();
+        f.set_viewer_title("Contacts.vcf".into());
+        f.set_viewer_pos("".into());
+        f.set_viewer_text(cheip_shell::ctl_comm::vcf_summary(&list).into());
+        f.set_viewer_vcf(true);
+        f.set_viewer("text".into());
+        ctx.advance(600);
+        ctx.shot("vcf-files");
+        f.set_viewer("".into());
+        f.set_viewer_vcf(false);
+        shell.invoke_close_app();
+        ctx.advance(800);
+        open("mail");
+        ctx.advance(900);
+        cheip_shell::ctl_mail::preview(&ui);
+        cheip_shell::ctl_mail::preview_read(&ui);
+        let g = ui.global::<cheip_shell::MailG>();
+        g.set_r_atts(slint::ModelRc::new(slint::VecModel::from(vec![
+            cheip_shell::MailAtt { name: "Giulia Bianchi.vcf".into(), size: "1 KB".into(), vcf: true },
+            cheip_shell::MailAtt { name: "map-pins.png".into(), size: "412 KB".into(), vcf: false },
+        ])));
+        ctx.advance(900);
+        ctx.shot("vcf-mail");
+        return;
+    }
     // CHEIP_ONLY=detoxpick: the Detox app list dragged to its end
     if std::env::var("CHEIP_ONLY").map(|v| v == "detoxpick").unwrap_or(false) {
         use slint::platform::{PointerEventButton, WindowEvent};
@@ -251,6 +595,157 @@ fn main() {
         ctx.shot("detoxpick-end");
         return;
     }
+    // CHEIP_ONLY=playing: the music of another app on the lock screen, in the
+    // status bar and in the shade, its line dragged; then Music and Radio
+    if std::env::var("CHEIP_ONLY").map(|v| v == "playing").unwrap_or(false) {
+        let audio = ui.global::<Audio>();
+        let cover = || {
+            let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(160, 160);
+            for (i, px) in buf.make_mut_slice().iter_mut().enumerate() {
+                let (x, y) = ((i % 160) as u8, (i / 160) as u8);
+                *px = slint::Rgba8Pixel { r: 230 - y, g: 90 + x / 2, b: 60 + y, a: 255 };
+            }
+            audio.set_art(slint::Image::from_rgba8(buf));
+            audio.set_has_art(true);
+        };
+        cheip_shell::ctl_mpris::preview(&ui, true);
+        cover();
+        ctx.advance(1500);
+        ctx.shot("playing-lock");
+        // a finger takes the line from a fifth of the song to four fifths (360 x 640 upright,
+        // or sideways, where the card is on the right half)
+        let sz = ui.window().size().to_logical(ui.window().scale_factor());
+        let (x, y, w) = if sz.width > sz.height { (sz.width / 2.0 + 16.0, 48.0, sz.width / 2.0 - 32.0) } else { (16.0, 322.0, sz.width - 32.0) };
+        let at = |part: f32| slint::LogicalPosition::new(x + 64.0 + (w - 128.0) * part, y + 114.0);
+        let button = slint::platform::PointerEventButton::Left;
+        ui.window().dispatch_event(WindowEvent::PointerPressed { position: at(0.2), button });
+        for k in 1..=10 {
+            ctx.advance(16);
+            ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(0.2 + 0.06 * k as f32) });
+        }
+        ctx.advance(50);
+        ctx.shot("playing-dragged");
+        ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(0.8), button });
+        ctx.advance(100);
+        assert!((audio.get_progress() - 0.8).abs() < 0.02, "the line was let go at 80%, the song is at {}", audio.get_progress());
+        // fingers that only nearly hit a button of the card, and one that hits none: the
+        // music obeys, and the phone stays locked
+        let did = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+        let note = |c: char| {
+            let did = did.clone();
+            move || did.borrow_mut().push(c)
+        };
+        audio.on_prev(note('<'));
+        audio.on_toggle(note('='));
+        audio.on_next(note('>'));
+        for (from_the_right, down) in [(4.0, 76.0), (30.0, 53.0), (80.0, 97.0), (165.0, 90.0), (180.0, 76.0)] {
+            let at = |slip: f32| slint::LogicalPosition::new(x + w - from_the_right + slip, y + down - slip);
+            ui.window().dispatch_event(WindowEvent::PointerPressed { position: at(0.0), button });
+            ctx.advance(60);
+            ui.window().dispatch_event(WindowEvent::PointerMoved { position: at(2.0) });
+            ui.window().dispatch_event(WindowEvent::PointerReleased { position: at(2.0), button });
+            ctx.advance(60);
+        }
+        assert_eq!(did.borrow().as_str(), ">>=<", "what the taps on the lock screen did");
+        assert!(shell.get_screen() == cheip_shell::ScreenId::Lock, "a tap beside the buttons unlocked the phone");
+        shell.invoke_unlock();
+        cheip_shell::ctl_mpris::preview(&ui, false);
+        cover();
+        ctx.advance(900);
+        shell.set_controls_open(true);
+        ctx.advance(900);
+        ctx.shot("playing-shade-paused");
+        shell.set_controls_open(false);
+        cheip_shell::ctl_mpris::preview(&ui, true);
+        ctx.advance(700);
+        ctx.shot("playing-home");
+        open("files");
+        ctx.advance(900);
+        ctx.shot("playing-over-an-app");
+        // the shell's own player on the same card: a song, then the radio
+        if let Ok(mut o) = cheip_shell::controller::OPTIONAL_ON.lock() {
+            o.extend(["music".to_string(), "radio".to_string()]);
+        }
+        cheip_shell::ctl_audio::preview(&ui);
+        open("music");
+        ctx.advance(900);
+        ctx.shot("playing-own-music");
+        shell.set_controls_open(true);
+        ctx.advance(900);
+        ctx.shot("playing-own-shade");
+        audio.set_live(true);
+        audio.set_source("Radio".into());
+        ctx.advance(100);
+        ctx.shot("playing-own-radio");
+        return;
+    }
+    // CHEIP_ONLY=motion: the quick settings coming down and an app opening and
+    // closing, frame by frame
+    if std::env::var("CHEIP_ONLY").map(|v| v == "motion").unwrap_or(false) {
+        shell.invoke_unlock();
+        ui.global::<Sys>().set_w_show(true);
+        ui.global::<Sys>().set_w_hero(true);
+        ctx.advance(1200);
+        for (i, d) in [30.0, 90.0, 200.0, 380.0].iter().enumerate() {
+            shell.set_controls_drag(*d);
+            ctx.advance(32);
+            ctx.shot(&format!("motion-shade-drag{i}"));
+        }
+        shell.set_controls_open(true);
+        shell.set_controls_drag(0.0);
+        for i in 0..4 {
+            ctx.advance(96);
+            ctx.shot(&format!("motion-shade-open{i}"));
+        }
+        ctx.advance(600);
+        ctx.shot("motion-shade-rest");
+        shell.set_controls_open(false);
+        for i in 0..4 {
+            ctx.advance(112);
+            ctx.shot(&format!("motion-shade-close{i}"));
+        }
+        ctx.advance(600);
+        ctx.shot("motion-home");
+        // the big widget: each reading opens its own app, from its own place
+        for (k, y) in [("memory", 236.0), ("alarm", 186.0), ("clock", 0.0)] {
+            let at = slint::LogicalPosition::new(if y > 0.0 { 260.0 } else { 90.0 }, if y > 0.0 { y } else { 120.0 });
+            let button = slint::platform::PointerEventButton::Left;
+            ui.window().dispatch_event(WindowEvent::PointerPressed { position: at, button });
+            ctx.advance(60);
+            ui.window().dispatch_event(WindowEvent::PointerReleased { position: at, button });
+            for i in 0..4 {
+                ctx.advance(96);
+                ctx.shot(&format!("motion-widget-{k}{i}"));
+            }
+            ctx.advance(900);
+            ctx.shot(&format!("motion-widget-{k}-rest"));
+            let want = if k == "memory" { "settings" } else { "clock" };
+            assert_eq!(shell.get_app_id().as_str(), want, "the tap on {k}");
+            shell.invoke_close_app();
+            for i in 0..4 {
+                ctx.advance(112);
+                ctx.shot(&format!("motion-widget-{k}-back{i}"));
+            }
+            ctx.advance(700);
+        }
+        for round in 0..2 {
+            shell.invoke_open_app("files".into(), 40.0, 420.0, 56.0);
+            for i in 0..6 {
+                ctx.advance(80);
+                ctx.shot(&format!("motion-open{round}-{i}"));
+            }
+            ctx.advance(600);
+            ctx.shot(&format!("motion-open{round}-rest"));
+            shell.invoke_close_app();
+            for i in 0..6 {
+                ctx.advance(80);
+                ctx.shot(&format!("motion-close{round}-{i}"));
+            }
+            ctx.advance(600);
+        }
+        return;
+    }
+
     // CHEIP_ONLY=share: the share menu over the browser
     if std::env::var("CHEIP_ONLY").map(|v| v == "share").unwrap_or(false) {
         ctx.advance(1500);
@@ -276,6 +771,78 @@ fn main() {
         open("browser");
         ctx.advance(1200);
         ctx.shot("browser-bars");
+        return;
+    }
+    // CHEIP_ONLY=calendar: calendars added by their link, a linked event,
+    // the Other calendars sheet and the question for an .ics file
+    if std::env::var("CHEIP_ONLY").map(|v| v == "calendar").unwrap_or(false) {
+        let tap = |x: f32, y: f32| {
+            let p = slint::LogicalPosition::new(x, y);
+            window.dispatch_event(WindowEvent::PointerPressed { position: p, button: slint::platform::PointerEventButton::Left });
+            window.dispatch_event(WindowEvent::PointerReleased { position: p, button: slint::platform::PointerEventButton::Left });
+        };
+        ctx.advance(1500);
+        shell.invoke_unlock();
+        ctx.advance(800);
+        {
+            let ics = concat!(
+                "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Public holidays\r\n",
+                "BEGIN:VEVENT\r\nUID:h1\r\nDTSTART;VALUE=DATE:20261225\r\nDTEND;VALUE=DATE:20261226\r\nSUMMARY:Christmas Day\r\nEND:VEVENT\r\n",
+                "BEGIN:VEVENT\r\nUID:h2\r\nDTSTART;VALUE=DATE:20261226\r\nDTEND;VALUE=DATE:20261227\r\nSUMMARY:Boxing Day\r\nEND:VEVENT\r\n",
+                "BEGIN:VEVENT\r\nUID:h3\r\nDTSTART;VALUE=DATE:20270101\r\nDTEND;VALUE=DATE:20270102\r\nSUMMARY:New Year's Day\r\nEND:VEVENT\r\n",
+                "END:VCALENDAR\r\n"
+            );
+            let games = concat!(
+                "BEGIN:VCALENDAR\r\n",
+                "BEGIN:VEVENT\r\nUID:g1\r\nDTSTART;TZID=Europe/Rome:20261125T200000\r\nDTEND;TZID=Europe/Rome:20261125T214500\r\nRRULE:FREQ=WEEKLY;COUNT=6\r\nSUMMARY:Lions v Eagles\r\nLOCATION:Riverside Ground\r\nEND:VEVENT\r\n",
+                "END:VCALENDAR\r\n"
+            );
+            let (from, to) = (NaiveDate::from_ymd_opt(2026, 9, 1).unwrap(), NaiveDate::from_ymd_opt(2027, 12, 31).unwrap());
+            let mut s = st.borrow_mut();
+            let t = now.and_utc().timestamp() - 600;
+            for (name, host, text, error) in [("Public holidays", "calendar.google.com", ics, ""), ("Lions fixtures", "fixtures.example.org", games, ""), ("Team rota", "cloud.example.org", "", "Could not reach the site")] {
+                let id = s.store.add_link(name, host);
+                s.store.set_link_events(&id, &cheip_shell::ics::parse(text, from, to).events);
+                if let Some(l) = s.store.data.cal_links.iter_mut().find(|l| l.id == id) {
+                    l.updated = if error.is_empty() { t } else { 0 };
+                    l.error = error.into();
+                }
+            }
+        }
+        open("calendar");
+        ui.global::<Cal>().invoke_today();
+        ctx.advance(1200);
+        ctx.shot("calendar-linked");
+        // the linked match, read only: the card after Groceries
+        let n = 2usize;
+        let sz = ui.window().size().to_logical(ui.window().scale_factor());
+        if sz.width > sz.height {
+            tap(sz.width * 0.55 + 100.0, 76.0 + 50.0 + 36.0 + (n.saturating_sub(1)) as f32 * 80.0);
+        } else {
+            let rows = ui.global::<Cal>().get_cells().iter().map(|c| c.row).max().unwrap_or(4) + 1;
+            tap(180.0, 124.0 + rows as f32 * 46.0 + 10.0 + 50.0 + 36.0 + (n.saturating_sub(1)) as f32 * 80.0);
+        }
+        ctx.advance(700);
+        ctx.shot("calendar-linked-event");
+        tap(sz.width / 2.0, 30.0);
+        ctx.advance(600);
+        ui.global::<Cal>().invoke_next_month();
+        ui.global::<Cal>().invoke_select(25);
+        ctx.advance(600);
+        ctx.shot("calendar-holiday");
+        ui.global::<Cal>().invoke_open_links();
+        ctx.advance(800);
+        ctx.shot("calendar-other-calendars");
+        ui.global::<Cal>().set_links_open(false);
+        ctx.advance(600);
+        let c = ui.global::<Cal>();
+        c.set_import_name("Conference 2027.ics".into());
+        c.set_import_count(6);
+        c.set_import_text("Registration  ·  Tue 9 Feb, 08:30\nOpening talk  ·  Tue 9 Feb, 10:00\nWorkshops  ·  Tue 9 Feb, 14:00\nDinner  ·  Tue 9 Feb, 19:30\nand 2 more".into());
+        c.set_import_open(true);
+        ctx.advance(800);
+        ctx.shot("calendar-import");
+        calendar_account_shots(&mut ctx, &ui, &st);
         return;
     }
     // CHEIP_ONLY=camera: the camera with a sample picture, three lenses
@@ -923,7 +1490,7 @@ fn main() {
         tap(273.0, 516.0);
         ctx.advance(600);
         ctx.shot("phone-new-contact");
-        let (cx, cy) = std::env::var("CHEIP_CHIP").ok().and_then(|v| { let mut i = v.split(','); Some((i.next()?.parse().ok()?, i.next()?.parse().ok()?)) }).unwrap_or((70.0f32, 200.0f32));
+        let (cx, cy) = std::env::var("CHEIP_CHIP").ok().and_then(|v| { let mut i = v.split(','); Some((i.next()?.parse().ok()?, i.next()?.parse().ok()?)) }).unwrap_or((60.0f32, 294.0f32));
         tap(cx, cy);
         ctx.advance(600);
         ctx.shot("phone-country");
@@ -1063,6 +1630,20 @@ fn main() {
         ctx.advance(900);
         ctx.shot("chrome-switcher");
         shell.set_screen(ScreenId::Home);
+        // the phone's own Home and Back keys chosen: nothing on the screen
+        let y = ui.global::<Sys>();
+        y.set_has_nav_keys(true);
+        y.set_nav_buttons(false);
+        y.set_nav_keys(true);
+        ctx.advance(600);
+        ctx.shot("chrome-home-keys");
+        open("settings");
+        ctx.advance(700);
+        set.invoke_open_page("gestures".into());
+        ctx.advance(500);
+        ctx.shot("chrome-settings-keys");
+        shell.invoke_close_app();
+        ctx.advance(600);
         return;
     }
     // CHEIP_ALLAPPS: every system app's first screen (with CHEIP_W/CHEIP_H for

@@ -31,6 +31,13 @@ jobs:
           # a fresh cache: the one left by the Ubuntu 26.04 runs had no slint
           # in it ("can't find crate for slint", 10/12)
           prefix-key: v2-u2404
+      # the site carries the demo and the updates of every phone: a demo that
+      # does not build stopped both (30/12, 0.6.48)
+      - name: The web demo still builds
+        working-directory: shell
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --lib --target wasm32-unknown-unknown --no-default-features --features web
       - name: Test
         working-directory: shell
         run: cargo test --no-default-features --features screens --lib
@@ -64,7 +71,10 @@ jobs:
               im = Image.open(f); im.thumbnail((640, 640)); im.convert('RGB').save(f[:-4] + '.jpg', quality=80)
           " 2>/dev/null || true
           zip -q ../screens-apps.zip *.jpg 2>/dev/null || zip -q ../screens-apps.zip *.png
-          cd .. && gh release upload shell-dev screens-apps.zip --clobber
+          # several merges in a row upload at the same time and one --clobber
+          # can delete the asset under another (HTTP 404): try again, and only
+          # warn, the build and the tests are what this job checks
+          cd .. && for t in 1 2 3; do gh release upload shell-dev screens-apps.zip --clobber && exit 0; sleep $((t * 20)); done; echo "::warning::screens-apps.zip not uploaded"
       - uses: actions/upload-artifact@v4
         with:
           name: screens

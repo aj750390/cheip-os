@@ -1,11 +1,21 @@
 #!/bin/sh
 # Alpine edge sysroot for cross-compiling the shell (with Skia) on an x86 CI
 # runner. Usage: cross-sysroot.sh DIR   (prints nothing on success)
-# CHEIP_ARCH=armv7 (default) or aarch64
+# CHEIP_ARCH=armv7 (default), aarch64 or x86
 set -e
 S=$1
 A=${CHEIP_ARCH:-armv7}
 sudo apt-get update -qq && sudo apt-get install -y -qq clang lld llvm libclang-dev pkg-config ninja-build python3 file
+# Ubuntu's clang 18 can't read the C++ headers of GCC 16, which Alpine edge has
+# since 12/2026: Skia needs a newer one
+# (LLVM's own repository, its key checked by fingerprint)
+curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o /tmp/llvm.asc
+gpg --show-keys --with-colons /tmp/llvm.asc | grep -q '^fpr:*6084F3CF814B57C1CF12EFD515CF4D18AF4F7421:' || { echo "not LLVM's key" >&2; exit 1; }
+sudo install -m644 /tmp/llvm.asc /etc/apt/trusted.gpg.d/llvm.asc
+. /etc/os-release
+echo "deb [signed-by=/etc/apt/trusted.gpg.d/llvm.asc] https://apt.llvm.org/$VERSION_CODENAME/ llvm-toolchain-$VERSION_CODENAME-23 main" | sudo tee /etc/apt/sources.list.d/llvm.list >/dev/null
+sudo apt-get update -qq && sudo apt-get install -y -qq clang-23 lld-23 llvm-23 libclang-23-dev
+for c in clang clang++; do sudo ln -sf /usr/bin/$c-23 /usr/local/bin/$c; done
 M=https://dl-cdn.alpinelinux.org/alpine/edge
 curl -fsSL "$M/main/x86_64/" | grep -o 'apk-tools-static-[0-9][^"]*\.apk' | head -1 > /tmp/apkname
 curl -fsSL "$M/main/x86_64/$(cat /tmp/apkname)" | tar -xz -C /tmp sbin/apk.static 2>/dev/null || true
@@ -19,6 +29,7 @@ C=$(dirname "$(dirname "$(find "$S/usr/include/c++" -path '*/bits/c++config.h' |
 V=$(dirname "$C")
 case $A in
 	aarch64) TRIPLES="aarch64-unknown-linux-musl aarch64-linux-musl" ;;
+	x86) TRIPLES="i686-unknown-linux-musl i686-linux-musl i586-unknown-linux-musl" ;;
 	*) TRIPLES="armv7-unknown-linux-musleabihf armv7-linux-musleabihf arm-unknown-linux-musleabihf" ;;
 esac
 for t in $TRIPLES; do

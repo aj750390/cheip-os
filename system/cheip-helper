@@ -1,12 +1,6 @@
 #!/bin/sh
 # Azioni privilegiate richieste dalla shell, via doas.
 # Accetta solo i comandi elencati qui sotto, con argomenti fissi.
-# Temporary files in a private directory: fixed names in /tmp could be
-# planted as symlinks by any user and root would write through them
-# (security report, 11/12)
-TMPD=$(mktemp -d /tmp/cheip.XXXXXXXX) || exit 1
-trap 'rm -rf "$TMPD"' EXIT
-
 set -eu
 
 # Android commands without Java: "cmd" talks to the services directly, where
@@ -28,8 +22,13 @@ oc_dtb() {
 	esac
 	D=/boot/$N
 	[ -s "$D" ] || return 0
+	# Temporary files in a private directory: fixed names in /tmp could be
+	# planted as symlinks by any user and root would write through them
+	# (security report, 11/12). Made here, the only place that needs it: made
+	# at every start it stayed behind after each "exec" below, thousands a day
+	TMPD=$(mktemp -d /tmp/cheip.XXXXXXXX) || return 1
 	python3 /usr/libexec/cheip/dtb-lumia.py "$D" "$TMPD"/cheip-oc.dtb >/dev/null 2>&1 && grep -q mppark "$TMPD"/cheip-oc.dtb && cp "$TMPD"/cheip-oc.dtb "$D" && cp "$TMPD"/cheip-oc.dtb "$S"
-	rm -f "$TMPD"/cheip-oc.dtb
+	rm -rf "$TMPD"
 }
 
 case "${1:-}" in
@@ -103,6 +102,13 @@ case "${1:-}" in
 				apk update $RF >> "$L" 2>&1
 				sleep 5
 			done
+			# Cheip Bridge is built for the libraries of its day: when it is
+			# what holds the update back, it goes and the update comes first
+			if [ $ok = 0 ] && grep -q '^@cheip-bridge ' /etc/apk/repositories; then
+				echo "-- without Cheip Bridge" >> "$L"
+				"$0" bridge del
+				apk add -u $RF --progress-fd 3 $PK 3>>"$P" >> "$L" 2>&1 && ok=1
+			fi
 			[ $ok = 1 ] || { tail -n 5 "$L" >&2; exit 1; }
 		fi
 		# apk 3 says OK and skips a package whose new dependencies are not in
@@ -204,9 +210,17 @@ case "${1:-}" in
 		} > "$FILE"
 		chmod 600 "$FILE"
 		nmcli connection load "$FILE" >/dev/null 2>&1 || true
-		if ERR=$(nmcli --wait 40 connection up uuid "$UUID" 2>&1); then
+		# some NetworkManager setups ask for the password again although the
+		# keyfile has it: handed over in a file only root can read (umask 0177
+		# above), gone right after
+		PWF="/run/cheip-wifi-$UUID.pw"
+		rm -f "$PWF"
+		printf '802-11-wireless-security.psk:%s\n' "$PSK" > "$PWF"
+		if ERR=$(nmcli --wait 40 connection up uuid "$UUID" passwd-file "$PWF" 2>&1); then
+			rm -f "$PWF"
 			exit 0
 		fi
+		rm -f "$PWF"
 		nmcli connection delete uuid "$UUID" >/dev/null 2>&1 || true
 		rm -f "$FILE"
 		printf '%s\n' "$ERR" >&2
@@ -286,10 +300,23 @@ case "${1:-}" in
 					sed -i '/^\[properties\]/a persist.sys.window_animation_scale = 0\npersist.sys.transition_animation_scale = 0.5\npersist.sys.animator_duration_scale = 0.5\ndalvik.vm.dex2oat-threads = 2\ndalvik.vm.image-dex2oat-threads = 2\npm.dexopt.first-boot = verify\npm.dexopt.boot = verify\npm.dexopt.install = quicken' $C
 					waydroid upgrade --offline >/dev/null 2>&1
 				fi
+				# The container's device list has /dev/fuse only if it was there
+				# when it was written: with fuse as a module Android had no
+				# shared storage (#408)
+				modprobe fuse 2>/dev/null || true
+				if [ -f $C ] && [ -e /dev/fuse ] && [ -f /var/lib/waydroid/lxc/waydroid/config_nodes ] && ! grep -q dev/fuse /var/lib/waydroid/lxc/waydroid/config_nodes; then
+					waydroid upgrade --offline >/dev/null 2>&1
+				fi
 				# Android Go settings: 1 GB phone. Less memory per app, fewer
 				# background services, so the shell is not starved (0.5.6: the
-				# shell restarted while Android booted)
-				if [ -f $C ] && ! grep -q "^ro.config.low_ram = true" $C; then
+				# shell restarted while Android booted). Phones with 3 GB or more
+				# keep Android's own limits, also those that got these (#394)
+				if [ "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" -gt 2700000 ]; then
+					if [ -f $C ] && grep -q "^ro.config.low_ram = true" $C; then
+						sed -i '/^ro.config.low_ram = true$/d; /^dalvik.vm.heapgrowthlimit = 96m$/d; /^dalvik.vm.heapsize = 192m$/d; /^ro.lmk.critical_upgrade = true$/d' $C
+						waydroid upgrade --offline >/dev/null 2>&1
+					fi
+				elif [ -f $C ] && ! grep -q "^ro.config.low_ram = true" $C; then
 					grep -q '^\[properties\]' $C || printf '\n[properties]\n' >> $C
 					sed -i '/^ro.config.low_ram/d; /^dalvik.vm.heapgrowthlimit/d; /^dalvik.vm.heapsize/d; /^ro.lmk.critical_upgrade/d' $C
 					sed -i '/^\[properties\]/a ro.config.low_ram = true\ndalvik.vm.heapgrowthlimit = 96m\ndalvik.vm.heapsize = 192m\nro.lmk.critical_upgrade = true' $C
@@ -324,9 +351,10 @@ case "${1:-}" in
 						a=${pair%%:*}; c=${pair#*:}
 						mountpoint -q "$W/media/0/$a" && continue
 						mkdir -p "$H/$c" "$W/media/0/$a"
-						# what Android already had there comes along once
+						# what Android already had there comes along once. The
+						# folder stays the user's: cp -a brings Android's owner
 						cp -an "$W/media/0/$a/." "$H/$c/" 2>/dev/null
-						chgrp 1023 "$H/$c" && chmod 2775 "$H/$c"
+						chown "$(stat -c %u "$H"):1023" "$H/$c" && chmod 2775 "$H/$c"
 						mount --bind "$H/$c" "$W/media/0/$a"
 					done
 				fi
@@ -364,20 +392,26 @@ case "${1:-}" in
 				(
 					# Own downloader: waydroid's restarts from zero on a weak
 					# Wi-Fi and failed the vendor hash (01/12). wget -c resumes,
-					# each image is checked against the OTA sha256, then
-					# waydroid init -i uses the images already on the card
+					# each image is checked against the OTA sha256. waydroid init
+					# keeps the ones it finds in /etc/waydroid-extra/images; with
+					# -i alone it downloads its own again
 					: > $P.log
 					I=/var/lib/waydroid/images; C=/var/lib/waydroid/cache_http
-					mkdir -p $I $C
+					mkdir -p $I $C /etc/waydroid-extra/images
+					# 64-bit phones got the 32-bit images first, then waydroid
+					# downloaded the right ones on top (#272)
+					case "$(uname -m)" in aarch64|arm64) A=waydroid_arm64 ;; *) A=waydroid_arm ;; esac
+					# as waydroid does: chips that cannot run 32-bit apps have their own
+					[ $A = waydroid_arm ] || python3 -c 'import ctypes; exit(ctypes.CDLL(None).personality(8) == -1)' || A=${A}_only
 					rc=0
 					for kind in system vendor; do
 						case $kind in
-							system) J=https://ota.waydro.id/system/lineage/waydroid_arm/VANILLA.json ;;
-							vendor) J=https://ota.waydro.id/vendor/waydroid_arm/MAINLINE.json ;;
+							system) J=https://ota.waydro.id/system/lineage/$A/VANILLA.json ;;
+							vendor) J=https://ota.waydro.id/vendor/$A/MAINLINE.json ;;
 						esac
 						[ -s $I/$kind.img ] && [ -e $C/$kind.done ] && continue
-						set -- $(wget -qO- "$J" | python3 -c 'import json,sys; r=json.load(sys.stdin)["response"][-1]; print(r["url"], r["id"])' 2>/dev/null)
-						U=$1; H=$2; F=$C/$kind.zip
+						set -- $(wget -qO- "$J" | python3 -c 'import json,sys; r=json.load(sys.stdin)["response"][0]; print(r["url"], r["id"])' 2>/dev/null)
+						U=${1:-}; H=${2:-}; F=$C/$kind.zip
 						[ -n "$U" ] || { echo "no OTA info for $kind" >> $P.log; rc=1; break; }
 						T=$(wget --spider -S "$U" 2>&1 | sed -n 's/.*Content-Length: *\([0-9]*\).*/\1/p' | tail -n 1)
 						ok=0
@@ -394,8 +428,9 @@ case "${1:-}" in
 						done
 						[ $ok = 1 ] || { echo "$kind download failed" >> $P.log; rc=1; break; }
 						echo "Unpacking $kind" >> $P.log
-						( cd $I && unzip -o $F >> $P.log 2>&1 ) && rm -f $F && touch $C/$kind.done || { rc=1; break; }
+						( cd $I && unzip -o $F >> $P.log 2>&1 ) && rm -f $F && ln -sf $I/$kind.img /etc/waydroid-extra/images/ && touch $C/$kind.done || { rc=1; break; }
 					done
+					modprobe fuse 2>/dev/null || true
 					if [ $rc = 0 ]; then
 						waydroid init -f -i $I >> $P.log 2>&1 || rc=$?
 					fi
@@ -406,7 +441,9 @@ case "${1:-}" in
 						grep -q "^ro.hardware.egl" $C || sed -i '/^\[properties\]/a ro.hardware.gralloc = gbm\nro.hardware.egl = mesa' $C
 						waydroid upgrade --offline >> $P.log 2>&1
 					fi
-					echo "cheip-exit $rc" >> $P.log
+					# on a line of its own: waydroid's progress lines end with \r
+					# and the shell never saw the end (#272)
+					printf '\ncheip-exit %s\n' "$rc" >> $P.log
 				) >/dev/null 2>&1 &
 				echo $! > $P.pid
 				;;
@@ -615,7 +652,7 @@ case "${1:-}" in
 		# Linux apps from the Store: only the curated ones (linux_apps.rs),
 		# installed from the system's own repositories. Progress for the shell
 		case "${3:-}" in
-			amberol|foliate|tuba|dialect|gnome-text-editor|gnome-console|gnome-chess|loupe|gnome-weather|gnome-sudoku|gnome-mines|warp|flare|dino|komikku|solanum) ;;
+			amberol|foliate|tuba|dialect|gnome-text-editor|gnome-console|gnome-chess|loupe|gnome-weather|gnome-sudoku|gnome-mines|warp|flare|dino|komikku|solanum|gnome-sound-recorder) ;;
 			*) echo "not a Store app: ${3:-}" >&2; exit 2 ;;
 		esac
 		P=/run/cheip-linux-$3
@@ -639,6 +676,34 @@ case "${1:-}" in
 				apk del "$3" > $P.log 2>&1
 				;;
 			*) echo "uso: linux add|del PKG" >&2; exit 2 ;;
+		esac
+		;;
+	bridge)
+		# Cheip Bridge: Android Translation Layer from Alpine's testing
+		# repository, under a tag: nothing else ever comes from there
+		F=/etc/apk/repositories
+		L=/var/log/cheip-bridge.txt
+		echo "== $(date) bridge ${2:-}" >> $L
+		case "${2:-}" in
+			add)
+				T=$(sed -n 's#^\(https*://[^ ]*\)/edge/\(main\|community\)/*$#\1/edge/testing#p' $F | head -n 1)
+				[ -n "$T" ] || { echo "this system is not on Alpine edge" >&2; exit 1; }
+				grep -q '^@cheip-bridge ' $F || echo "@cheip-bridge $T" >> $F
+				for try in 1 2 3; do
+					apk update >> $L 2>&1
+					nice -n 10 apk add android-translation-layer@cheip-bridge >> $L 2>&1 && [ -x /usr/bin/android-translation-layer ] && exit 0
+					sleep 5
+				done
+				# nothing half done stays in the way of an update
+				apk del android-translation-layer >> $L 2>&1
+				sed -i '/^@cheip-bridge /d' $F
+				exit 1
+				;;
+			del)
+				apk del android-translation-layer >> $L 2>&1
+				sed -i '/^@cheip-bridge /d' $F
+				;;
+			*) echo "uso: bridge add|del" >&2; exit 2 ;;
 		esac
 		;;
 	usb)
@@ -705,6 +770,12 @@ case "${1:-}" in
 				(
 					if timeout 15 qmicli -p -d "$Q" --dms-get-operating-mode 2>/dev/null | grep -q "shutting-down\|offline"; then
 						timeout 15 qmicli -p -d "$Q" --dms-set-operating-mode=low-power >/dev/null 2>&1
+					fi
+					# a modem that finds no satellites in low power: its
+					# device's package puts this file (Lumia 930)
+					if [ -e /usr/share/cheip/gps-online ]; then
+						timeout 15 qmicli -p -d "$Q" --dms-set-operating-mode=online >/dev/null 2>&1
+						sleep 2
 					fi
 					CID=$(timeout 15 qmicli -p -d "$Q" --loc-start --client-no-release-cid 2>/dev/null | sed -n "s/.*CID: .\([0-9]*\).*/\1/p" | head -1)
 					[ -n "$CID" ] || exit 1
@@ -788,16 +859,59 @@ case "${1:-}" in
 						card L735
 					}
 					EOF
+				elif grep -q "Galaxy Nexus" /proc/asound/cards 2>/dev/null; then
+					# The Galaxy Nexus (TWL6040): the loudspeaker is fed from
+					# DL2 (ALSA channels 2-3); a stereo stream only reaches DL1
+					# (the headphones). Duplicate the stereo input so music and
+					# video play on the loudspeaker and on headphones.
+					# ttable is input.output.
+					cat > /etc/asound.conf.new <<-'EOF'
+					# Cheip OS: sound goes to the phone, v2
+					pcm.quadup {
+						type route
+						slave {
+							pcm "hw:0,0"
+							channels 4
+						}
+						ttable {
+							0.0 1
+							1.1 1
+							0.2 1
+							1.3 1
+						}
+					}
+					# The TWL6040 has no Master control, and the shell's volume needs one.
+					pcm.master {
+						type softvol
+						slave.pcm "quadup"
+						control {
+							name "Master"
+							card 0
+						}
+					}
+					pcm.!default {
+						type plug
+						slave.pcm "master"
+					}
+					ctl.!default {
+						type hw
+						card 0
+					}
+					EOF
 				else
 					echo "# Cheip OS: sound goes to the phone, v2" > /etc/asound.conf.new
 				fi
 				;;
 			[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f])
-				printf '%s\n' "# Cheip OS: sound goes to Bluetooth $t" "defaults.bluealsa.device \"$t\"" 'defaults.bluealsa.profile "a2dp"' 'pcm.!default {' '	type plug' '	slave.pcm "bluealsa"' '}' 'ctl.!default {' '	type bluealsa' '}' > /etc/asound.conf.new
+				# channels 2: bluealsa follows the sound, so a mono one switched the
+				# headphones to mono, and some earbuds play that on one side only
+				printf '%s\n' "# Cheip OS: sound goes to Bluetooth $t" "defaults.bluealsa.device \"$t\"" 'defaults.bluealsa.profile "a2dp"' 'pcm.!default {' '	type plug' '	slave { pcm "bluealsa" channels 2 }' '}' 'ctl.!default {' '	type bluealsa' '}' > /etc/asound.conf.new
 				;;
 			*) echo "uso: audio-route phone|MAC" >&2; exit 2 ;;
 		esac
 		chmod 644 /etc/asound.conf.new && mv /etc/asound.conf.new /etc/asound.conf
+		# Programs already running re-read /etc/asound.conf only when this changes
+		touch /usr/share/alsa/alsa.conf
 		;;
 	devname)
 		# The device's name (Settings > About): what Bluetooth and the network
@@ -846,6 +960,13 @@ for dev in sorted(glob.glob("/dev/i2c-*")):
         print(dev, "no", e); continue
     found = []
     for a in range(0x08, 0x78):
+        # Never force a transfer to an address that already has a kernel
+        # driver: I2C_SLAVE_FORCE bypasses the address claim, and a stray
+        # read to the mms114 touchscreen (2-0048) left it dead on the bus
+        # with its interrupt line asserted.
+        bus = dev.rsplit("-", 1)[1]
+        if os.path.exists("/sys/bus/i2c/devices/%s-%04x" % (bus, a)):
+            continue
         try:
             fcntl.ioctl(fd, 0x0706, a); os.read(fd, 1); found.append(hex(a))
         except OSError:
@@ -1075,6 +1196,27 @@ PY
 		case "${2:-}" in ""|*[!0-9]*) echo "uso: sleep <seconds>" >&2; exit 2 ;; esac
 		[ -x /usr/libexec/cheip/cheip-sleep ] || exit 1
 		exec /usr/libexec/cheip/cheip-sleep "$2"
+		;;
+	blink)
+		# blink LED on|off: the notification light, blinked by the kernel's
+		# timer trigger (or by the LED's own chip), then back as it was
+		case "${2:-}" in *:status|*:indicator) ;; *) echo "blink: not a notification light" >&2; exit 2 ;; esac
+		L="/sys/class/leds/${2##*/}"
+		if [ "${3:-}" = on ]; then
+			was=$(sed 's/.*\[\(.*\)\].*/\1/' "$L/trigger")
+			[ "$was" = timer ] || echo "$was $(cat "$L/brightness")" > /run/cheip-blink
+			modprobe ledtrig-timer 2>/dev/null || true
+			# three colours in one LED: all of them
+			[ ! -e "$L/multi_intensity" ] || { rgb=$(sed 's/[0-9][0-9]*/255/g' "$L/multi_intensity"); echo "$rgb" > "$L/multi_intensity"; }
+			cat "$L/max_brightness" > "$L/brightness"
+			echo timer > "$L/trigger"
+			echo 500 > "$L/delay_on"
+			echo 2000 > "$L/delay_off"
+		else
+			read -r was level < /run/cheip-blink
+			echo "$was" > "$L/trigger"
+			[ "$was" != none ] || echo "$level" > "$L/brightness"
+		fi
 		;;
 	boost)
 		mkdir -p /etc/cheip

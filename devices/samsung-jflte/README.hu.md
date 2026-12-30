@@ -42,19 +42,22 @@ GT-I9505-ön kipróbálva (2026. december).
 Működik: kijelző (60 Hz), érintés, grafikus gyorsítás (GPU), Wi-Fi, hang
 (hangszóró, egyszerre több program is szólhat), a fülhallgató
 csatlakoztatásának érzékelése, Bluetooth (bekapcsolás, keresés), töltés
-és akkumulátor, USB-hálózat, bekapcsoló-, hangerő- és Home gomb, a
+(fali töltőről 1,5 A, számítógépről 0,5 A) és akkumulátor, USB-hálózat,
+bekapcsoló-, hangerő- és Home gomb, a
 Menü és a Vissza érintőgomb (a világításukkal együtt), a zseblámpa
 (a gyorsbeállításokból), a processzor órajelének szabályozása
 (legfeljebb 1,89 GHz), böngésző, YouTube a böngészőben (360p).
 
-Részben működik: a videó akadozik (kb. 15 képkocka/s; nem a processzor
+Részben működik: a kamera (a hátsó, a Kamera alkalmazással; ehhez kell
+a shell v4l2src-tartaléka a #169-es pull requestből): élőkép és fotó
+1080×1440-ben, videó 960×1280-ban hang nélkül, gyenge fényben kb.
+9 képkocka/s; a videólejátszás akadozik (kb. 15 képkocka/s; nem a processzor
 kevés, hanem a képkockák kijelzőre jutásán kell még dolgozni); csak
 könnyű alvás van; az értesítési LED a rendszerben megvan, de a felület
 még nem használja; a felület saját képernyőképei feketék.
 
 Még nem működik: automatikus forgatás, fény- és közelségérzékelő (a
-kernel még nem ismeri őket), a kameraalkalmazás (maga a hátsó kamera
-már ad képet, de az alkalmazás a Lumiára készült), rezgés, mobilhálózat
+kernel még nem ismeri őket), rezgés, mobilhálózat
 (hívás, SMS, mobilnet), GPS, mély alvás.
 
 ## Mit javít ez a mappa
@@ -77,6 +80,11 @@ már ad képet, de az alkalmazás a Lumiára készült), rezgés, mobilhálózat
   csinált, ezért a telefon kellemetlenül felmelegedett. Itt egy másik
   szabályozó fut, amely pihenéskor a legkisebb sebességre vált, és csak
   valódi terhelésnél gyorsít.
+- **Sebesség és hő:** a processzor közös gyorsítótára (L2) mindig 384 MHz-en
+  maradt, ezért a magok rá vártak. Most a processzorral együtt gyorsul,
+  legfeljebb 1134 MHz-ig. Két új hővédelmi határ is van, 85 és 95 °C-nál:
+  teljes terhelésnél a telefon korábban 18 másodperc alatt elérte a
+  95 °C-ot, most két és fél perc után sem ment 86 °C fölé.
 - **Háttérvilágítás:** indulás után magától nem kapcsolt be, ezt egy kis
   indítószkript pótolja, amíg nincs rá rendes javítás.
 - **Kernel:** az [apq8064-mainline](https://github.com/apq8064-mainline/linux)
