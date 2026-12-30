@@ -1,0 +1,20 @@
+# Maintainer: aj750390
+pkgname=cheip-device-xiaomi-vayu
+pkgver=0.1.0
+pkgrel=0
+pkgdesc="Cheip OS device integration for Xiaomi POCO X3 Pro (vayu / SM8150-AC)"
+url="https://github.com/cheipstudio-cmyk/cheip-os"
+arch="noarch"
+license="GPL-3.0-or-later"
+depends="cheip-shell postmarketos-ui-cheip alsa-ucm-conf alsa-utils openrc"
+install="$pkgname.post-install $pkgname.post-upgrade"
+source="shell.env 91-cheip-vayu.rules vayu-setup"
+options="!check"
+
+package() {
+	install -Dm644 "$srcdir"/shell.env "$pkgdir"/var/lib/cheip/shell.env
+	install -Dm644 "$srcdir"/91-cheip-vayu.rules "$pkgdir"/usr/lib/udev/rules.d/91-cheip-vayu.rules
+	install -Dm755 "$srcdir"/vayu-setup "$pkgdir"/usr/libexec/cheip/vayu-setup
+}
+
+sha512sums="SKIP"
