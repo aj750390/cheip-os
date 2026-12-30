@@ -1,0 +1,155 @@
+# Build flashable Cheip OS images for the Xiaomi POCO X3 Pro (xiaomi-vayu / SM8150-AC).
+# Produces downloadable workflow artifacts:
+#   - xiaomi-vayu-<panel>-boot.img   (flash to boot)
+#   - xiaomi-vayu-<panel>.img.xz     (decompress and flash to userdata)
+#   - xiaomi-vayu-<panel>.sha256
+#
+# Fork helper workflow: if opening an upstream PR to cheipstudio-cmyk/cheip-os,
+# include only devices/xiaomi-vayu/ so Device check stays green.
+name: Build Xiaomi POCO X3 Pro
+
+on:
+  workflow_dispatch:
+    inputs:
+      panel:
+        description: "Display panel variant (36_02_0a = tianma, 42_02_0b = huaxing)"
+        type: choice
+        options:
+          - tianma
+          - huaxing
+        default: tianma
+      pmos_password:
+        description: "Initial SSH/user password for cheip user"
+        default: "147147"
+
+permissions:
+  contents: read
+
+env:
+  CHEIP_APK_KEY: ${{ secrets.CHEIP_APK_KEY }}
+  PANEL: ${{ inputs.panel || 'tianma' }}
+  PMOS_PASSWORD: ${{ inputs.pmos_password || '147147' }}
+
+jobs:
+  shell-aarch64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      CHEIP_ARCH: aarch64
+      CHEIP_FEATURES: device
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        run: |
+          VER="$(tr -d ' \n' < RELEASE)"
+          sed -i "0,/^version = .*/s//version = \"$VER\"/" shell/Cargo.toml
+      - name: Alpine edge aarch64 sysroot
+        run: sh scripts/cross-sysroot.sh "$PWD/sysroot"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-u2404
+          workspaces: shell
+          shared-key: aarch64-release
+      - name: Build
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: sh scripts/cross-shell.sh sysroot cheip-shell-aarch64 strip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vayu-shell-aarch64
+          path: cheip-shell-aarch64
+          retention-days: 3
+
+  image:
+    needs: shell-aarch64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: vayu-shell-aarch64
+          path: prebuilt/
+      - name: Version and shell in source
+        run: |
+          test -f "devices/xiaomi-vayu/device.json" || { echo "::error::missing devices/xiaomi-vayu"; exit 1; }
+          VER="$(tr -d ' \n' < RELEASE)"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          sed -i "0,/^version = .*/s//version = \"$VER\"/" shell/Cargo.toml
+          sed -i "s/^pkgver=.*/pkgver=$VER/" packaging/cheip-shell/APKBUILD packaging/postmarketos-ui-cheip/APKBUILD
+          (cd shell && cargo metadata --format-version 1 > /dev/null)
+          chmod 755 prebuilt/cheip-shell-aarch64 && git add -f prebuilt/cheip-shell-aarch64
+          git -c user.name=ci -c user.email=ci@cheipstudio.org commit -qam "xiaomi-vayu build $VER ($PANEL)"
+      - name: pmbootstrap
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git openssl python3 kpartx xz-utils
+          git clone --depth 1 https://gitlab.postmarketos.org/postmarketOS/pmbootstrap.git "$HOME/pmbootstrap"
+          if [ -f tools/patch_pmbootstrap.py ]; then
+            python3 tools/patch_pmbootstrap.py "$HOME/pmbootstrap"
+          fi
+          mkdir -p "$HOME/.local/bin"
+          ln -s "$HOME/pmbootstrap/pmbootstrap.py" "$HOME/.local/bin/pmbootstrap"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.local/bin:$PATH"
+          sudo modprobe loop || true
+          yes "" | pmbootstrap init || true
+          pmbootstrap config user cheip
+          pmbootstrap config hostname cheip-os
+          echo "WORK=$(pmbootstrap config work)" >> "$GITHUB_ENV"
+          echo "APORTS=$(pmbootstrap config aports)" >> "$GITHUB_ENV"
+      - name: Signing key
+        run: |
+          mkdir -p "$WORK/config_abuild" "$WORK/config_apk_keys"
+          if [ -z "$CHEIP_APK_KEY" ]; then
+            echo "::warning::CHEIP_APK_KEY missing: generating throwaway signing key"
+            openssl genrsa -out /tmp/tmp.rsa 2048
+            openssl rsa -in /tmp/tmp.rsa -pubout -out keys/cheip-os.rsa.pub
+            CHEIP_APK_KEY="$(cat /tmp/tmp.rsa)"
+          fi
+          printf '%s\n' "$CHEIP_APK_KEY" > "$WORK/config_abuild/cheip-os.rsa"
+          cp keys/cheip-os.rsa.pub "$WORK/config_abuild/cheip-os.rsa.pub"
+          cp keys/cheip-os.rsa.pub "$WORK/config_apk_keys/cheip-os.rsa.pub"
+          echo 'PACKAGER_PRIVKEY="/home/pmos/.abuild/cheip-os.rsa"' > "$WORK/config_abuild/abuild.conf"
+          chmod 600 "$WORK/config_abuild/cheip-os.rsa"
+          sudo chown -R 12345:12345 "$WORK/config_abuild"
+      - name: Build Cheip OS packages
+        run: |
+          mkdir -p "$APORTS/cheip"
+          cp -r packaging/cheip-shell packaging/postmarketos-ui-cheip "$APORTS/cheip/"
+          cp -r devices/xiaomi-vayu/pkg "$APORTS/cheip/cheip-device-xiaomi-vayu"
+          git archive --format=tar.gz --prefix="cheip-os-$VER/" -o "$APORTS/cheip/cheip-shell/cheip-os-$VER.tar.gz" HEAD
+          cp keys/cheip-os.rsa.pub "$APORTS/cheip/postmarketos-ui-cheip/"
+          pmbootstrap config device xiaomi-vayu || { tail -n 40 "$WORK/log.txt"; exit 1; }
+          pmbootstrap config kernel "$PANEL" || { tail -n 40 "$WORK/log.txt"; exit 1; }
+          pmbootstrap config ui cheip
+          pmbootstrap config
+          for pk in cheip-shell postmarketos-ui-cheip cheip-device-xiaomi-vayu; do
+            pmbootstrap checksum "$pk" || { echo "::error::checksum $pk"; tail -n 60 "$WORK/log.txt"; exit 1; }
+          done
+          pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip cheip-device-xiaomi-vayu || {
+            sleep 60
+            pmbootstrap build --arch aarch64 cheip-shell postmarketos-ui-cheip cheip-device-xiaomi-vayu
+          } || { tail -n 120 "$WORK/log.txt"; exit 1; }
+      - name: Build and export POCO X3 Pro images
+        run: |
+          pmbootstrap -y install --zap --password "$PMOS_PASSWORD" --add cheip-device-xiaomi-vayu || { tail -n 150 "$WORK/log.txt"; exit 1; }
+          EXP=$(mktemp -d)
+          pmbootstrap export "$EXP"
+          ls -la "$EXP"
+          test -f "$EXP/boot.img" || { echo "::error::boot.img not exported"; exit 1; }
+          test -f "$EXP/xiaomi-vayu.img" || { echo "::error::xiaomi-vayu.img not exported"; exit 1; }
+          mkdir -p out
+          cp -L "$EXP/boot.img" "out/xiaomi-vayu-${PANEL}-boot.img"
+          xz -T0 -6 -c "$(readlink -f "$EXP/xiaomi-vayu.img")" > "out/xiaomi-vayu-${PANEL}.img.xz"
+          (cd out && sha256sum "xiaomi-vayu-${PANEL}-boot.img" "xiaomi-vayu-${PANEL}.img.xz" > "xiaomi-vayu-${PANEL}.sha256")
+          ls -lh out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiaomi-vayu-${{ env.PANEL }}-images
+          path: out/
+          retention-days: 14
